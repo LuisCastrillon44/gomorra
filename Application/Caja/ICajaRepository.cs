@@ -25,7 +25,12 @@ public interface ICajaRepository
     /// Solo vende lo disponible: stock menos lo pedido en cuentas abiertas.
     /// <paramref name="items"/> debe venir agrupado por producto.
     /// </summary>
-    Task<long> RegistrarVentaAsync(long cajaId, Pago pago, IReadOnlyList<ItemVenta> items, CancellationToken cancellationToken);
+    /// <param name="sinConexion">
+    /// Venta hecha sin internet: si ya existe una con ese id local la devuelve sin registrar otra; si la caja ya se cerró
+    /// usa la abierta; y si no alcanza el stock la registra igual (descuenta hasta 0 y la marca sin_stock).
+    /// </param>
+    Task<long> RegistrarVentaAsync(
+        long cajaId, Pago pago, IReadOnlyList<ItemVenta> items, VentaSinConexion? sinConexion, CancellationToken cancellationToken);
 
     /// <summary>Anula la venta y devuelve su stock al inventario.</summary>
     Task AnularVentaAsync(long ventaId, CancellationToken cancellationToken);

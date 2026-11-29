@@ -35,7 +35,7 @@ internal sealed class CajaRepository(IDbConnectionFactory connectionFactory) : I
         """;
 
     private const string SelectVenta = """
-        SELECT id, caja_id, metodo_pago, total, pago_efectivo, pago_transferencia, anulada, anulada_en, creado_en
+        SELECT id, caja_id, metodo_pago, total, pago_efectivo, pago_transferencia, anulada, anulada_en, creado_en, sin_stock
         FROM gomorra.ventas
         """;
 
@@ -164,15 +164,66 @@ internal sealed class CajaRepository(IDbConnectionFactory connectionFactory) : I
     }
 
     public async Task<long> RegistrarVentaAsync(
-        long cajaId, Pago pago, IReadOnlyList<ItemVenta> items, CancellationToken cancellationToken)
+        long cajaId,
+        Pago pago,
+        IReadOnlyList<ItemVenta> items,
+        VentaSinConexion? sinConexion,
+        CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
+        if (sinConexion is not null)
+        {
+            // Dos envíos simultáneos de la misma venta esperan en fila; el segundo encuentra la primera.
+            await connection.ExecuteAsync(new CommandDefinition(
+                "SELECT pg_advisory_xact_lock(hashtextextended(@IdLocal::text, 0))",
+                new { sinConexion.IdLocal }, transaction, cancellationToken: cancellationToken));
+
+            var existente = await connection.ExecuteScalarAsync<long?>(new CommandDefinition(
+                "SELECT id FROM gomorra.ventas WHERE id_local = @IdLocal",
+                new { sinConexion.IdLocal }, transaction, cancellationToken: cancellationToken));
+            if (existente is { } id)
+            {
+                await transaction.CommitAsync(cancellationToken);
+                return id;
+            }
+
+            // Si su caja se cerró mientras el celular estaba sin internet, la venta va a la caja abierta.
+            var estado = await connection.ExecuteScalarAsync<string?>(new CommandDefinition(
+                "SELECT estado FROM gomorra.cajas WHERE id = @Id",
+                new { Id = cajaId }, transaction, cancellationToken: cancellationToken));
+            if (estado != EstadosCaja.Abierta)
+            {
+                cajaId = await connection.ExecuteScalarAsync<long?>(new CommandDefinition(
+                    "SELECT id FROM gomorra.cajas WHERE estado = 'abierta'",
+                    transaction: transaction, cancellationToken: cancellationToken))
+                    ?? throw new ConflictoException(
+                        "No hay una caja abierta para registrar la venta hecha sin conexión. Abre la caja y se enviará sola.");
+            }
+        }
+
         // FOR SHARE: varias ventas pueden ir a la vez, pero el cierre espera a que terminen.
         await BloquearCajaAbiertaAsync(connection, transaction, cajaId, "FOR SHARE", cancellationToken);
         var ventaId = await OperacionesCaja.RegistrarVentaAsync(
-            connection, transaction, cajaId, pago, items, cuentaId: null, cancellationToken);
+            connection, transaction, cajaId, pago, items, cuentaId: null, cancellationToken,
+            permitirSinStock: sinConexion is not null);
+
+        if (sinConexion is not null)
+        {
+            // La hora de la venta es la del celular, dentro del turno de la caja y nunca en el futuro.
+            await connection.ExecuteAsync(new CommandDefinition(
+                """
+                UPDATE gomorra.ventas v
+                SET id_local = @IdLocal,
+                    creado_en = CASE WHEN @VendidaEn::timestamptz IS NULL THEN v.creado_en
+                                     ELSE LEAST(now(), GREATEST(@VendidaEn::timestamptz, c.abierta_en)) END
+                FROM gomorra.cajas c
+                WHERE v.id = @Id AND c.id = v.caja_id
+                """,
+                new { Id = ventaId, sinConexion.IdLocal, VendidaEn = sinConexion.VendidaEn?.UtcDateTime },
+                transaction, cancellationToken: cancellationToken));
+        }
 
         await transaction.CommitAsync(cancellationToken);
         return ventaId;

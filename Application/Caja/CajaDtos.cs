@@ -79,8 +79,15 @@ public sealed class VentaDto
     public bool Anulada { get; init; }
     public DateTime? AnuladaEn { get; init; }
     public DateTime CreadoEn { get; init; }
+
+    /// <summary>Venta hecha sin internet que se registró sin stock suficiente: revisar el inventario.</summary>
+    public bool SinStock { get; init; }
+
     public List<VentaDetalleDto> Items { get; init; } = [];
 }
+
+/// <summary>Venta sin conexión que se va a registrar (ver <see cref="RegistrarVentaRequest.IdLocal"/>).</summary>
+public sealed record VentaSinConexion(Guid IdLocal, DateTimeOffset? VendidaEn);
 
 public sealed class VentaDetalleDto
 {
@@ -143,6 +150,16 @@ public sealed class RegistrarVentaRequest : PagoRequest
     [Required(ErrorMessage = "La venta debe tener al menos un producto.")]
     [MinLength(1, ErrorMessage = "La venta debe tener al menos un producto.")]
     public List<ItemVentaRequest> Items { get; init; } = [];
+
+    /// <summary>
+    /// Solo en ventas hechas sin internet: identificador generado en el celular. Con él la venta se registra una sola
+    /// vez aunque llegue repetida, se acepta aunque ya no alcance el stock (queda marcada) y, si su caja ya se cerró,
+    /// va a la caja abierta.
+    /// </summary>
+    public Guid? IdLocal { get; init; }
+
+    /// <summary>Solo con <see cref="IdLocal"/>: cuándo se vendió en el celular (se ajusta al turno de la caja).</summary>
+    public DateTimeOffset? VendidaEn { get; init; }
 }
 
 public sealed class ItemVentaRequest

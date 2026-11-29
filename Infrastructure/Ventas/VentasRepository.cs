@@ -90,7 +90,7 @@ internal sealed class VentasRepository(IDbConnectionFactory connectionFactory) :
         // Se pide una de más para saber si hay otra página.
         var ventas = (await connection.QueryAsync<VentaDto>(new CommandDefinition(
             $"""
-            SELECT id, caja_id, metodo_pago, total, pago_efectivo, pago_transferencia, anulada, anulada_en, creado_en
+            SELECT id, caja_id, metodo_pago, total, pago_efectivo, pago_transferencia, anulada, anulada_en, creado_en, sin_stock
             FROM gomorra.ventas
             WHERE caja_id IN ({CajasDelPeriodo})
               AND (@CajaId::bigint IS NULL OR caja_id = @CajaId)

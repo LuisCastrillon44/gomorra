@@ -134,6 +134,8 @@ internal static class OperacionesCaja
     /// Registra la venta (precio actual de cada producto: el del local si es el cobro de una cuenta) y descuenta el inventario. La caja ya debe estar bloqueada.
     /// Valida contra lo disponible: stock menos lo pedido en cuentas abiertas, sin contar <paramref name="cuentaId"/>
     /// (al cobrar una cuenta, lo suyo ya estaba apartado).
+    /// Con <paramref name="permitirSinStock"/> (venta hecha sin internet, ya cobrada) no se rechaza por falta de
+    /// stock: se descuenta hasta 0 y la venta queda marcada sin_stock.
     /// </summary>
     public static async Task<long> RegistrarVentaAsync(
         DbConnection connection,
@@ -142,7 +144,8 @@ internal static class OperacionesCaja
         Pago pago,
         IReadOnlyList<ItemVenta> items,
         long? cuentaId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool permitirSinStock = false)
     {
         // Primero se bloquean y validan los productos vendidos (en orden de id)…
         var lineas = new List<(ItemVenta Item, decimal Precio)>();
@@ -156,19 +159,29 @@ internal static class OperacionesCaja
 
         // …y luego lo que se descuenta del inventario: los compuestos descuentan sus componentes.
         var demanda = await DemandaStockAsync(connection, transaction, items, cancellationToken);
-        var stocks = new Dictionary<long, int>();
+        // Por producto con stock: cuánto se descuenta y el stock bloqueado.
+        var descuentos = new List<(long ProductoId, int Cantidad, int Stock)>();
+        var sinStock = false;
         foreach (var (productoId, cantidad) in demanda)
         {
             var producto = await BloquearProductoActivoAsync(connection, transaction, productoId, cancellationToken);
             var stock = await BloquearStockAsync(connection, transaction, productoId, cancellationToken);
             var enCuentas = await EnCuentasAsync(connection, transaction, productoId, cuentaId, cancellationToken);
 
+            var descontar = cantidad;
             if (cantidad > stock - enCuentas)
             {
-                throw SinDisponible(producto.Nombre, stock - enCuentas, enCuentas);
+                if (!permitirSinStock)
+                {
+                    throw SinDisponible(producto.Nombre, stock - enCuentas, enCuentas);
+                }
+
+                // Ya se cobró sin conexión: se registra igual, sin dejar el stock negativo.
+                sinStock = true;
+                descontar = Math.Min(cantidad, stock);
             }
 
-            stocks[productoId] = stock;
+            descuentos.Add((productoId, descontar, stock));
         }
 
         var total = lineas.Sum(l => l.Item.Cantidad * l.Precio);
@@ -176,11 +189,19 @@ internal static class OperacionesCaja
 
         var ventaId = await connection.ExecuteScalarAsync<long>(new CommandDefinition(
             """
-            INSERT INTO gomorra.ventas (caja_id, metodo_pago, total, pago_efectivo, pago_transferencia)
-            VALUES (@CajaId, @MetodoPago, @Total, @Efectivo, @Transferencia)
+            INSERT INTO gomorra.ventas (caja_id, metodo_pago, total, pago_efectivo, pago_transferencia, sin_stock)
+            VALUES (@CajaId, @MetodoPago, @Total, @Efectivo, @Transferencia, @SinStock)
             RETURNING id
             """,
-            new { CajaId = cajaId, MetodoPago = pago.Metodo, Total = total, Efectivo = efectivo, Transferencia = transferencia },
+            new
+            {
+                CajaId = cajaId,
+                MetodoPago = pago.Metodo,
+                Total = total,
+                Efectivo = efectivo,
+                Transferencia = transferencia,
+                SinStock = sinStock,
+            },
             transaction, cancellationToken: cancellationToken));
 
         // El detalle guarda lo vendido (el compuesto, con su precio); el inventario, lo descontado.
@@ -195,10 +216,10 @@ internal static class OperacionesCaja
                 transaction, cancellationToken: cancellationToken));
         }
 
-        foreach (var (productoId, cantidad) in demanda)
+        foreach (var (productoId, cantidad, stock) in descuentos.Where(d => d.Cantidad > 0))
         {
             await MoverStockAsync(
-                connection, transaction, productoId, "venta", -cantidad, stocks[productoId], ventaId, cancellationToken);
+                connection, transaction, productoId, "venta", -cantidad, stock, ventaId, cancellationToken);
         }
 
         return ventaId;

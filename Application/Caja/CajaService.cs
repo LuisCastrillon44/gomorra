@@ -48,7 +48,14 @@ public sealed class CajaService(ICajaRepository repositorio)
 
         ValidarPago(request);
 
-        var ventaId = await repositorio.RegistrarVentaAsync(cajaId, request.ComoPago(), AgruparItems(request.Items), cancellationToken);
+        if (request.VendidaEn is not null && request.IdLocal is null)
+        {
+            throw new ValidacionException("La fecha de venta solo se indica en ventas hechas sin conexión.");
+        }
+
+        var sinConexion = request.IdLocal is { } idLocal ? new VentaSinConexion(idLocal, request.VendidaEn) : null;
+        var ventaId = await repositorio.RegistrarVentaAsync(
+            cajaId, request.ComoPago(), AgruparItems(request.Items), sinConexion, cancellationToken);
         return await ObtenerVentaAsync(ventaId, cancellationToken);
     }
 
