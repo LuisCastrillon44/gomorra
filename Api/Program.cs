@@ -30,6 +30,10 @@ builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ManejadorExcepciones>();
 
 builder.Services.AddControllers();
+
+// Cada 14 minutos se llama a sí mismo (/health) para que Render no duerma el servicio. Ver MantenerActivo.
+builder.Services.AddHttpClient(nameof(MantenerActivo));
+builder.Services.AddHostedService<MantenerActivo>();
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApiConBearer();
 
