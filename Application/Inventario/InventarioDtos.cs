@@ -26,6 +26,10 @@ public sealed class InventarioItemDto
     /// <summary>Precio cuando se consume en el local (lo que se cobra en cuentas).</summary>
     public decimal PrecioLocal { get; init; }
     public bool Activo { get; init; }
+
+    /// <summary>Descuenta otros productos al venderse: no tiene stock propio y su disponible sale de sus componentes.</summary>
+    public bool EsCompuesto { get; init; }
+
     public int Stock { get; init; }
     public int StockMinimo { get; init; }
 

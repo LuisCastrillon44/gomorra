@@ -11,7 +11,8 @@ internal sealed class VentasRepository(IDbConnectionFactory connectionFactory) :
     private const string CajasDelPeriodo =
         "SELECT id FROM gomorra.cajas WHERE abierta_en >= @Desde AND abierta_en < @Hasta";
 
-    public async Task<ResumenVentasDto> ResumenAsync(PeriodoVentas periodo, CancellationToken cancellationToken)
+    public async Task<ResumenVentasDto> ResumenAsync(
+        PeriodoVentas periodo, PeriodoVentas? anterior, CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.OpenConnectionAsync(cancellationToken);
         var parametros = new { periodo.Desde, periodo.Hasta };
@@ -56,11 +57,23 @@ internal sealed class VentasRepository(IDbConnectionFactory connectionFactory) :
             """,
             parametros, cancellationToken: cancellationToken));
 
+        ComparacionVentasDto? comparacion = null;
+        if (anterior is not null)
+        {
+            comparacion = await connection.QuerySingleAsync<ComparacionVentasDto>(new CommandDefinition(
+                $"""
+                SELECT COALESCE(SUM(total), 0) AS total_vendido, COUNT(*)::int AS cantidad_ventas
+                FROM gomorra.ventas
+                WHERE NOT anulada AND caja_id IN ({CajasDelPeriodo})
+                """,
+                new { anterior.Desde, anterior.Hasta }, cancellationToken: cancellationToken));
+        }
+
         return new ResumenVentasDto
         {
             TotalVendido = totales.TotalVendido,
             CantidadVentas = totales.CantidadVentas,
-            TicketPromedio = totales.CantidadVentas > 0 ? Math.Round(totales.TotalVendido / totales.CantidadVentas, 0) : 0,
+            Anterior = comparacion,
             Efectivo = totales.Efectivo,
             Transferencia = totales.Transferencia,
             CantidadAnuladas = totales.CantidadAnuladas,

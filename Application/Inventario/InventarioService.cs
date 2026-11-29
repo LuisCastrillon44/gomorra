@@ -38,6 +38,12 @@ public sealed class InventarioService(IInventarioRepository repositorio)
             throw new ConflictoException("El producto está inactivo. Reactívalo para registrar movimientos.");
         }
 
+        if (item.EsCompuesto)
+        {
+            throw new ConflictoException(
+                $"{item.Nombre} descuenta otros productos y no maneja stock propio. Registra el movimiento en sus componentes.");
+        }
+
         if (request.CostoUnitario is not null && request.Tipo != TiposMovimiento.Entrada)
         {
             throw new ValidacionException("El costo unitario solo aplica a las entradas.");

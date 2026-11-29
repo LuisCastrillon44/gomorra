@@ -7,25 +7,59 @@ namespace Infrastructure.Inventario;
 
 internal sealed class InventarioRepository(IDbConnectionFactory connectionFactory) : IInventarioRepository
 {
+    /// <summary>
+    /// Unidades del producto <paramref name="columnaId"/> apartadas en cuentas abiertas: pedidas directamente
+    /// o a través de compuestos que lo descuentan (misma regla que OperacionesCaja.EnCuentasAsync).
+    /// </summary>
+    private static string EnCuentasDe(string columnaId) => $"""
+        SELECT SUM(d.cantidad * u.por_unidad)::int AS en_cuentas
+        FROM gomorra.cuentas_detalle d
+        JOIN gomorra.cuentas cu ON cu.id = d.cuenta_id
+        JOIN (
+            SELECT {columnaId} AS producto_id, 1 AS por_unidad
+            UNION ALL
+            SELECT pcu.producto_id, pcu.cantidad FROM gomorra.productos_componentes pcu WHERE pcu.componente_id = {columnaId}
+        ) u ON u.producto_id = d.producto_id
+        WHERE cu.estado = 'abierta'
+        """;
+
+    private const string PorReponer =
+        "(comp.n IS NULL AND (COALESCE(i.stock, 0) = 0 OR (COALESCE(i.stock_minimo, 0) > 0 AND i.stock <= i.stock_minimo)))";
+
     // Un producto sin fila en inventario cuenta como stock 0 y mínimo 0.
-    private const string Select = """
+    // Un compuesto no tiene stock propio: su disponible es cuántos se pueden armar con lo disponible de sus componentes
+    // (0 si alguno está inactivo).
+    private static readonly string Select = $"""
         SELECT p.id AS producto_id, p.nombre, p.categoria_id, c.nombre AS categoria_nombre,
                p.presentacion, p.imagen_url, p.precio_venta, p.precio_local, p.activo,
-               COALESCE(i.stock, 0) AS stock,
+               (comp.n IS NOT NULL) AS es_compuesto,
+               CASE WHEN comp.n IS NULL THEN COALESCE(i.stock, 0) ELSE 0 END AS stock,
                COALESCE(i.stock_minimo, 0) AS stock_minimo,
                COALESCE(ec.en_cuentas, 0) AS en_cuentas,
-               COALESCE(i.stock, 0) - COALESCE(ec.en_cuentas, 0) AS disponible,
-               (COALESCE(i.stock, 0) = 0
-                OR (COALESCE(i.stock_minimo, 0) > 0 AND i.stock <= i.stock_minimo)) AS por_reponer
+               CASE WHEN comp.n IS NULL THEN COALESCE(i.stock, 0) - COALESCE(ec.en_cuentas, 0)
+                    -- Lo apartado de los componentes ya incluye los compuestos pedidos en cuentas.
+                    ELSE GREATEST(comp.disponible, 0) END AS disponible,
+               {PorReponer} AS por_reponer
         FROM gomorra.productos p
         JOIN gomorra.categorias c ON c.id = p.categoria_id
         LEFT JOIN gomorra.inventario i ON i.producto_id = p.id
         LEFT JOIN LATERAL (
-            SELECT SUM(d.cantidad)::int AS en_cuentas
-            FROM gomorra.cuentas_detalle d
-            JOIN gomorra.cuentas cu ON cu.id = d.cuenta_id
-            WHERE cu.estado = 'abierta' AND d.producto_id = p.id
+            {EnCuentasDe("p.id")}
         ) ec ON true
+        LEFT JOIN LATERAL (
+            SELECT COUNT(*) AS n,
+                   MIN(CASE WHEN cp.activo
+                            THEN FLOOR((COALESCE(ci.stock, 0) - COALESCE(cec.en_cuentas, 0))::numeric / pc.cantidad)
+                            ELSE 0 END)::int AS disponible
+            FROM gomorra.productos_componentes pc
+            JOIN gomorra.productos cp ON cp.id = pc.componente_id
+            LEFT JOIN gomorra.inventario ci ON ci.producto_id = pc.componente_id
+            LEFT JOIN LATERAL (
+                {EnCuentasDe("pc.componente_id")}
+            ) cec ON true
+            WHERE pc.producto_id = p.id
+            HAVING COUNT(*) > 0
+        ) comp ON true
         """;
 
     public async Task<IReadOnlyList<InventarioItemDto>> ListarAsync(InventarioFiltro filtro, CancellationToken cancellationToken)
@@ -52,7 +86,7 @@ internal sealed class InventarioRepository(IDbConnectionFactory connectionFactor
 
         if (filtro.SoloPorReponer)
         {
-            condiciones.Add("(COALESCE(i.stock, 0) = 0 OR (COALESCE(i.stock_minimo, 0) > 0 AND i.stock <= i.stock_minimo))");
+            condiciones.Add(PorReponer);
         }
 
         var where = condiciones.Count > 0 ? "WHERE " + string.Join(" AND ", condiciones) : string.Empty;

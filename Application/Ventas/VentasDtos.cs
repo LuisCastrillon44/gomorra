@@ -7,7 +7,6 @@ public sealed class ResumenVentasDto
 {
     public decimal TotalVendido { get; init; }
     public int CantidadVentas { get; init; }
-    public decimal TicketPromedio { get; init; }
     public decimal Efectivo { get; init; }
     public decimal Transferencia { get; init; }
     public int CantidadAnuladas { get; init; }
@@ -18,6 +17,15 @@ public sealed class ResumenVentasDto
 
     /// <summary>Los productos que más dinero dejaron.</summary>
     public List<ProductoVendidoDto> TopProductos { get; init; } = [];
+
+    /// <summary>Totales del periodo de comparación, si se pidió (para mostrar la variación).</summary>
+    public ComparacionVentasDto? Anterior { get; init; }
+}
+
+public sealed class ComparacionVentasDto
+{
+    public decimal TotalVendido { get; init; }
+    public int CantidadVentas { get; init; }
 }
 
 public sealed class TurnoVentasDto

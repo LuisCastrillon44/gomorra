@@ -13,8 +13,34 @@ public sealed class ProductoDto
     public decimal PrecioLocal { get; init; }
     public string? ImagenUrl { get; init; } // TEMPORAL
     public bool Activo { get; init; }
+
+    /// <summary>Al venderse descuenta otros productos del inventario (no maneja stock propio).</summary>
+    public bool EsCompuesto { get; init; }
+
+    /// <summary>Productos que descuenta. Solo viene lleno al obtener un producto por id.</summary>
+    public List<ComponenteDto> Componentes { get; set; } = [];
+
     public DateTime CreadoEn { get; init; }
     public DateTime ActualizadoEn { get; init; }
+}
+
+public sealed class ComponenteDto
+{
+    public long ProductoId { get; init; }
+    public string Nombre { get; init; } = string.Empty;
+    public string? Presentacion { get; init; }
+    public string? ImagenUrl { get; init; }
+    public bool Activo { get; init; }
+    public int Cantidad { get; init; }
+}
+
+public sealed class ComponenteRequest
+{
+    [Range(1, long.MaxValue, ErrorMessage = "El producto a descontar es obligatorio.")]
+    public long ProductoId { get; init; }
+
+    [Range(1, 99, ErrorMessage = "La cantidad a descontar debe estar entre 1 y 99.")]
+    public int Cantidad { get; init; } = 1;
 }
 
 public sealed class GuardarProductoRequest
@@ -44,6 +70,9 @@ public sealed class GuardarProductoRequest
     public string? ImagenUrl { get; init; }
 
     public bool Activo { get; init; } = true;
+
+    /// <summary>Productos que se descuentan del inventario al venderlo. Vacío = producto normal con stock propio.</summary>
+    public List<ComponenteRequest> Componentes { get; init; } = [];
 }
 
 /// <summary>Valida que el texto sea una URL absoluta http/https. Nulo o vacío se considera válido.</summary>

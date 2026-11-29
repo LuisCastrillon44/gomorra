@@ -232,15 +232,20 @@ internal sealed class CuentaRepository(IDbConnectionFactory connectionFactory) :
         int actual,
         CancellationToken cancellationToken)
     {
+        // Productos con stock que se apartan (un compuesto aparta sus componentes), ya bloqueados, con su stock.
+        var aValidar = new List<(long ProductoId, string Nombre, int PorUnidad, int Stock)>();
         if (cantidad > actual)
         {
             var producto = await BloquearProductoActivoAsync(connection, transaction, productoId, cancellationToken);
-            var stock = await BloquearStockAsync(connection, transaction, productoId, cancellationToken);
-            var enOtras = await EnCuentasAsync(connection, transaction, productoId, cuentaId, cancellationToken);
+            var demanda = await DemandaStockAsync(connection, transaction, [new ItemVenta(productoId, 1)], cancellationToken);
 
-            if (cantidad > stock - enOtras)
+            foreach (var (stockId, porUnidad) in demanda)
             {
-                throw SinDisponible(producto.Nombre, stock - enOtras, enOtras);
+                var nombre = stockId == productoId
+                    ? producto.Nombre
+                    : $"{(await BloquearProductoActivoAsync(connection, transaction, stockId, cancellationToken)).Nombre} para {producto.Nombre}";
+                var stock = await BloquearStockAsync(connection, transaction, stockId, cancellationToken);
+                aValidar.Add((stockId, nombre, porUnidad, stock));
             }
         }
 
@@ -253,5 +258,17 @@ internal sealed class CuentaRepository(IDbConnectionFactory connectionFactory) :
             """,
             new { CuentaId = cuentaId, ProductoId = productoId, Cantidad = cantidad },
             transaction, cancellationToken: cancellationToken));
+
+        // Con el cambio ya aplicado, lo apartado en todas las cuentas (incluida esta, y otros productos de ella que
+        // usen el mismo stock) no puede superar el stock. Si falla, la excepción revierte la transacción.
+        foreach (var (stockId, nombre, porUnidad, stock) in aValidar)
+        {
+            var apartado = await EnCuentasAsync(connection, transaction, stockId, null, cancellationToken);
+            if (apartado > stock)
+            {
+                var sinEsta = apartado - cantidad * porUnidad;
+                throw SinDisponible(nombre, stock - sinEsta, sinEsta);
+            }
+        }
     }
 }

@@ -68,17 +68,61 @@ internal static class OperacionesCaja
     /// Unidades del producto pedidas en cuentas abiertas (sin descontar aún del stock), opcionalmente sin contar una cuenta.
     /// Llamar con la fila de inventario ya bloqueada: así las cuentas y ventas del producto quedan en fila.
     /// </summary>
+    /// <remarks>
+    /// Cuenta el producto pedido directamente y también a través de productos compuestos que lo descuentan
+    /// (una Michelada en una cuenta aparta 1 Cerveza).
+    /// </remarks>
     public static Task<int> EnCuentasAsync(
         DbConnection connection, DbTransaction transaction, long productoId, long? excluirCuentaId, CancellationToken cancellationToken) =>
         connection.ExecuteScalarAsync<int>(new CommandDefinition(
             """
-            SELECT COALESCE(SUM(d.cantidad), 0)::int
+            SELECT COALESCE(SUM(d.cantidad * u.por_unidad), 0)::int
             FROM gomorra.cuentas_detalle d
             JOIN gomorra.cuentas c ON c.id = d.cuenta_id
-            WHERE c.estado = 'abierta' AND d.producto_id = @ProductoId
+            JOIN (
+                SELECT @ProductoId::bigint AS producto_id, 1 AS por_unidad
+                UNION ALL
+                SELECT producto_id, cantidad FROM gomorra.productos_componentes WHERE componente_id = @ProductoId
+            ) u ON u.producto_id = d.producto_id
+            WHERE c.estado = 'abierta'
               AND (@Excluir::bigint IS NULL OR c.id <> @Excluir)
             """,
             new { ProductoId = productoId, Excluir = excluirCuentaId }, transaction, cancellationToken: cancellationToken));
+
+    /// <summary>
+    /// Convierte lo vendido en unidades a descontar por producto con stock: un compuesto se reemplaza por sus
+    /// componentes (cantidad × unidades) y un producto normal queda igual. Suma por producto y ordena por id
+    /// (el orden de bloqueo). Llamar con los productos vendidos ya bloqueados, para leer su configuración estable.
+    /// </summary>
+    public static async Task<SortedDictionary<long, int>> DemandaStockAsync(
+        DbConnection connection, DbTransaction transaction, IReadOnlyCollection<ItemVenta> items, CancellationToken cancellationToken)
+    {
+        var ids = items.Select(i => i.ProductoId).Distinct().ToArray();
+        var componentes = (await connection.QueryAsync<ComponenteFila>(new CommandDefinition(
+            "SELECT producto_id, componente_id, cantidad FROM gomorra.productos_componentes WHERE producto_id = ANY(@Ids)",
+            new { Ids = ids }, transaction, cancellationToken: cancellationToken))).ToLookup(c => c.ProductoId);
+
+        var demanda = new SortedDictionary<long, int>();
+        foreach (var item in items)
+        {
+            var suyos = componentes[item.ProductoId].ToList();
+            if (suyos.Count == 0)
+            {
+                Sumar(item.ProductoId, item.Cantidad);
+                continue;
+            }
+
+            foreach (var componente in suyos)
+            {
+                Sumar(componente.ComponenteId, componente.Cantidad * item.Cantidad);
+            }
+        }
+
+        return demanda;
+
+        void Sumar(long productoId, int cantidad) =>
+            demanda[productoId] = demanda.GetValueOrDefault(productoId) + cantidad;
+    }
 
     /// <summary>Mensaje de falta de stock que explica cuánto está apartado en cuentas.</summary>
     public static ConflictoException SinDisponible(string producto, int disponible, int enCuentas) =>
@@ -100,21 +144,31 @@ internal static class OperacionesCaja
         long? cuentaId,
         CancellationToken cancellationToken)
     {
-        // Primero se validan todos los productos y su disponible (bloqueando cada fila, en orden de id).
-        var lineas = new List<(ItemVenta Item, decimal Precio, int StockActual)>();
-        foreach (var item in items)
+        // Primero se bloquean y validan los productos vendidos (en orden de id)…
+        var lineas = new List<(ItemVenta Item, decimal Precio)>();
+        foreach (var item in items.OrderBy(i => i.ProductoId))
         {
             var producto = await BloquearProductoActivoAsync(connection, transaction, item.ProductoId, cancellationToken);
-            var stock = await BloquearStockAsync(connection, transaction, item.ProductoId, cancellationToken);
-            var enCuentas = await EnCuentasAsync(connection, transaction, item.ProductoId, cuentaId, cancellationToken);
 
-            if (item.Cantidad > stock - enCuentas)
+            // Cobro de cuenta = consumo en el local: se usa el precio del local.
+            lineas.Add((item, cuentaId is null ? producto.PrecioVenta : producto.PrecioLocal));
+        }
+
+        // …y luego lo que se descuenta del inventario: los compuestos descuentan sus componentes.
+        var demanda = await DemandaStockAsync(connection, transaction, items, cancellationToken);
+        var stocks = new Dictionary<long, int>();
+        foreach (var (productoId, cantidad) in demanda)
+        {
+            var producto = await BloquearProductoActivoAsync(connection, transaction, productoId, cancellationToken);
+            var stock = await BloquearStockAsync(connection, transaction, productoId, cancellationToken);
+            var enCuentas = await EnCuentasAsync(connection, transaction, productoId, cuentaId, cancellationToken);
+
+            if (cantidad > stock - enCuentas)
             {
                 throw SinDisponible(producto.Nombre, stock - enCuentas, enCuentas);
             }
 
-            // Cobro de cuenta = consumo en el local: se usa el precio del local.
-            lineas.Add((item, cuentaId is null ? producto.PrecioVenta : producto.PrecioLocal, stock));
+            stocks[productoId] = stock;
         }
 
         var total = lineas.Sum(l => l.Item.Cantidad * l.Precio);
@@ -129,7 +183,8 @@ internal static class OperacionesCaja
             new { CajaId = cajaId, MetodoPago = pago.Metodo, Total = total, Efectivo = efectivo, Transferencia = transferencia },
             transaction, cancellationToken: cancellationToken));
 
-        foreach (var (item, precio, stockActual) in lineas)
+        // El detalle guarda lo vendido (el compuesto, con su precio); el inventario, lo descontado.
+        foreach (var (item, precio) in lineas)
         {
             await connection.ExecuteAsync(new CommandDefinition(
                 """
@@ -138,9 +193,12 @@ internal static class OperacionesCaja
                 """,
                 new { VentaId = ventaId, item.ProductoId, item.Cantidad, Precio = precio },
                 transaction, cancellationToken: cancellationToken));
+        }
 
+        foreach (var (productoId, cantidad) in demanda)
+        {
             await MoverStockAsync(
-                connection, transaction, item.ProductoId, "venta", -item.Cantidad, stockActual, ventaId, cancellationToken);
+                connection, transaction, productoId, "venta", -cantidad, stocks[productoId], ventaId, cancellationToken);
         }
 
         return ventaId;
@@ -204,6 +262,13 @@ internal static class OperacionesCaja
     public static string Unidades(int n) => n == 1 ? "1 unidad" : $"{n} unidades";
 
     public static string Pesos(decimal valor) => valor.ToString("C0", Colombia);
+
+    private sealed class ComponenteFila
+    {
+        public long ProductoId { get; init; }
+        public long ComponenteId { get; init; }
+        public int Cantidad { get; init; }
+    }
 
     public sealed class ProductoVenta
     {

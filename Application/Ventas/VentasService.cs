@@ -8,8 +8,25 @@ public sealed class VentasService(IVentasRepository repositorio)
     public const int LimiteMaximo = 100;
     private const int DiasMaximos = 400;
 
-    public Task<ResumenVentasDto> ResumenAsync(DateTimeOffset desde, DateTimeOffset hasta, CancellationToken cancellationToken) =>
-        repositorio.ResumenAsync(Periodo(desde, hasta), cancellationToken);
+    /// <summary>
+    /// Resumen del periodo. Si llegan <paramref name="anteriorDesde"/> y <paramref name="anteriorHasta"/>, incluye
+    /// los totales de ese periodo para comparar (el cliente decide cuál: días previos, turno anterior…).
+    /// </summary>
+    public Task<ResumenVentasDto> ResumenAsync(
+        DateTimeOffset desde,
+        DateTimeOffset hasta,
+        DateTimeOffset? anteriorDesde,
+        DateTimeOffset? anteriorHasta,
+        CancellationToken cancellationToken)
+    {
+        if ((anteriorDesde is null) != (anteriorHasta is null))
+        {
+            throw new ValidacionException("Para comparar se necesitan las dos fechas del periodo anterior.");
+        }
+
+        var anterior = anteriorDesde is { } d && anteriorHasta is { } h ? Periodo(d, h) : null;
+        return repositorio.ResumenAsync(Periodo(desde, hasta), anterior, cancellationToken);
+    }
 
     public Task<PaginaVentasDto> HistorialAsync(
         DateTimeOffset desde,

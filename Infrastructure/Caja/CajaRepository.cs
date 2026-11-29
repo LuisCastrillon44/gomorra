@@ -212,8 +212,16 @@ internal sealed class CajaRepository(IDbConnectionFactory connectionFactory) : I
             }
         }
 
+        // Se devuelve exactamente lo que la venta descontó (con productos compuestos son sus componentes,
+        // aunque la configuración haya cambiado después).
         var detalle = await connection.QueryAsync<LineaAnulada>(new CommandDefinition(
-            "SELECT producto_id, cantidad FROM gomorra.ventas_detalle WHERE venta_id = @Id ORDER BY producto_id",
+            """
+            SELECT producto_id, (-SUM(cantidad))::int AS cantidad
+            FROM gomorra.movimientos_inventario
+            WHERE venta_id = @Id AND tipo = 'venta'
+            GROUP BY producto_id
+            ORDER BY producto_id
+            """,
             new { Id = ventaId }, transaction, cancellationToken: cancellationToken));
 
         foreach (var linea in detalle)

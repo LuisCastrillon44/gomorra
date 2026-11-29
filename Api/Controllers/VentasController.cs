@@ -9,12 +9,19 @@ namespace Api.Controllers;
 [Route("api/ventas")]
 public sealed class VentasController(CajaService servicio, VentasService ventas) : ControllerBase
 {
-    /// <summary>Resumen de las ventas de los turnos abiertos en [desde, hasta). Solo administrador.</summary>
+    /// <summary>
+    /// Resumen de las ventas de los turnos abiertos en [desde, hasta). Con anteriorDesde/anteriorHasta incluye los
+    /// totales de ese otro periodo para comparar. Solo administrador.
+    /// </summary>
     [HttpGet("resumen")]
     [Authorize(Policy = Politicas.Administrador)]
     public Task<ResumenVentasDto> Resumen(
-        [FromQuery] DateTimeOffset desde, [FromQuery] DateTimeOffset hasta, CancellationToken cancellationToken) =>
-        ventas.ResumenAsync(desde, hasta, cancellationToken);
+        [FromQuery] DateTimeOffset desde,
+        [FromQuery] DateTimeOffset hasta,
+        [FromQuery] DateTimeOffset? anteriorDesde,
+        [FromQuery] DateTimeOffset? anteriorHasta,
+        CancellationToken cancellationToken) =>
+        ventas.ResumenAsync(desde, hasta, anteriorDesde, anteriorHasta, cancellationToken);
 
     /// <summary>Historial de ventas de los turnos abiertos en [desde, hasta), paginado. Solo administrador.</summary>
     [HttpGet]
